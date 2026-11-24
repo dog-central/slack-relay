@@ -84,7 +84,9 @@ function validText(value, type, limit) {
 function validBlock(block) {
   switch (block?.type) {
     case 'header':
-      return Object.keys(block).length === 2 && validText(block.text, 'plain_text', 150);
+      return Object.keys(block).every(key => ['type', 'text', 'level'].includes(key)) &&
+        validText(block.text, 'plain_text', 150) &&
+        (block.level === undefined || (Number.isInteger(block.level) && block.level >= 1 && block.level <= 4));
     case 'section':
       return Object.keys(block).length === 2 && validText(block.text, 'mrkdwn', 3000);
     case 'context':
@@ -112,7 +114,7 @@ async function postSlack(payload) {
   if (typeof text !== 'string' || !text.trim() || text.length > 40_000 || (thread_ts != null && !timestamp.test(thread_ts))) {
     return { status: 'failed', error: 'invalid_message' };
   }
-  if (blocks !== undefined && (destination !== 'sector' || title != null ||
+  if (blocks !== undefined && (!Object.hasOwn(routes, destination) ||
       !Array.isArray(blocks) || !blocks.length || blocks.length > 50 || !blocks.every(validBlock))) {
     return { status: 'failed', error: 'invalid_blocks' };
   }
@@ -122,10 +124,13 @@ async function postSlack(payload) {
     return { status: 'failed', error: 'invalid_headline' };
   }
   const retryRateLimit = destination === undefined ? payload.retry_rate_limit === true : destination !== 'chart';
-  const parent = await postMessage(channel, title ?? text, thread_ts, retryRateLimit, blocks);
+  const parentBlocks = title == null ? blocks : blocks && title.length <= 150 ? [
+    { type: 'header', level: 1, text: { type: 'plain_text', text: title } },
+  ] : undefined;
+  const parent = await postMessage(channel, title ?? text, thread_ts, retryRateLimit, parentBlocks);
   if (title == null || parent.status !== 'sent') return parent;
   await delay(1100);
-  const reply = await postMessage(channel, text, parent.slack_ts, true);
+  const reply = await postMessage(channel, text, parent.slack_ts, true, blocks);
   if (reply.status === 'sent') return parent;
   return { status: 'uncertain', error: reply.error, parent_ts: parent.slack_ts };
 }
@@ -181,9 +186,13 @@ async function updateThreadIndex(payload) {
       }
       return url.href;
     }));
-    const text = '*목록 바로가기*\n' +
-      targets.map(({ label }, index) => `<${permalinks[index + 1]}|${label}>`).join('\n');
-    const response = await slackRequest('chat.update', { channel, ts: indexTs, text });
+    const links = targets.map(({ label }, index) => `<${permalinks[index + 1]}|${label}>`).join('\n');
+    const text = '*목록 바로가기*\n' + links;
+    const blocks = [
+      { type: 'header', level: 2, text: { type: 'plain_text', text: '목록 바로가기' } },
+      { type: 'section', text: { type: 'mrkdwn', text: links } },
+    ];
+    const response = await slackRequest('chat.update', { channel, ts: indexTs, text, blocks });
     if (!response.ok) return { status: 'uncertain', error: 'thread_index_update_http_failure' };
     const body = await response.json();
     if (body.ok !== true || body.channel !== channel || body.ts !== indexTs) {

@@ -16,10 +16,12 @@ const payload = { destination: 'sector', expected_channel: channel,
 
 function relay({ unrelated = null } = {}) {
   const updates = [];
+  const posts = [];
   const context = vm.createContext({
-    process: { env: { SLACK_BOT_TOKEN: 'test-token', SLACK_SECTOR_CHANNEL_ID: channel } },
+    process: { env: { SLACK_BOT_TOKEN: 'test-token', SLACK_SECTOR_CHANNEL_ID: channel,
+      SLACK_CHART_SIGNAL_CHANNEL_ID: channel, SLACK_LOG_CHANNEL_ID: channel, SLACK_ERROR_CHANNEL_ID: channel } },
     DefaultArtifactClient: class {},
-    AbortSignal, URL, URLSearchParams,
+    AbortSignal, URL, URLSearchParams, delay: async () => {},
     fetch: async (url, options) => {
       if (url.pathname === '/api/chat.getPermalink') {
         assert.equal(options.method, 'GET');
@@ -29,6 +31,12 @@ function relay({ unrelated = null } = {}) {
         return { ok: true, json: async () => ({ ok: true, channel,
           permalink: `https://example.slack.com/archives/${channel}/p${ts.replace('.', '')}?thread_ts=${parent}&cid=${channel}` }) };
       }
+      if (url.pathname === '/api/chat.postMessage') {
+        const body = JSON.parse(options.body);
+        posts.push(body);
+        return { ok: true, json: async () => ({ ok: true, channel: body.channel,
+          ts: body.thread_ts ? indexTs : threadTs, message: { thread_ts: body.thread_ts } }) };
+      }
       assert.equal(url.pathname, '/api/chat.update');
       assert.equal(options.method, 'POST');
       const body = JSON.parse(options.body);
@@ -37,7 +45,7 @@ function relay({ unrelated = null } = {}) {
     },
   });
   vm.runInContext(source + '\nglobalThis.handle = handleRequest;', context);
-  return { handle: context.handle, updates };
+  return { handle: context.handle, updates, posts };
 }
 
 test('updates the original first comment with verified links to each reply', async () => {
@@ -50,6 +58,8 @@ test('updates the original first comment with verified links to each reply', asy
   assert.equal(updates[0].ts, indexTs);
   assert.deepEqual(updates[0].text.split('\n').slice(1), targets.map(({ label, ts }) =>
     `<https://example.slack.com/archives/${channel}/p${ts.replace('.', '')}?thread_ts=${threadTs}&cid=${channel}|${label}>`));
+  assert.equal(updates[0].blocks[0].level, 2);
+  assert.equal(updates[0].blocks[1].text.text, updates[0].text.split('\n').slice(1).join('\n'));
 });
 
 test('does not edit a reply with cross-thread targets or a changed destination', async () => {
@@ -57,4 +67,33 @@ test('does not edit a reply with cross-thread targets or a changed destination',
   assert.equal((await handle(payload)).error, 'thread_index_links_unconfirmed');
   assert.equal((await handle({ ...payload, expected_channel: 'C999999999' })).error, 'invalid_thread_index');
   assert.deepEqual(updates, []);
+});
+
+test('named routes keep the dated parent and format the detail reply', async () => {
+  const title = '[2026-11-25-Report]';
+  const blocks = [{ type: 'header', level: 2, text: { type: 'plain_text', text: 'Details' } }];
+  for (const destination of ['chart', 'log', 'error', 'sector']) {
+    const { handle, posts } = relay();
+    const result = await handle({ destination, expected_channel: channel, title, text: 'Details', blocks });
+    assert.equal(result.slack_ts, threadTs);
+    assert.equal(posts[0].text, title);
+    assert.deepEqual(posts[0].blocks, [{ type: 'header', level: 1, text: { type: 'plain_text', text: title } }]);
+    assert.equal(posts[1].thread_ts, threadTs);
+    assert.deepEqual(posts[1].blocks, blocks);
+  }
+});
+
+test('validates an optional header level before posting', async () => {
+  const { handle, posts } = relay();
+  const request = { destination: 'sector', expected_channel: channel, text: '[2026-11-25-Report]' };
+  const header = { type: 'header', text: { type: 'plain_text', text: 'Report' } };
+  for (const block of [{ ...header, level: 0 }, { ...header, level: 5 }, { ...header, level: '2' },
+    { ...header, style: 'big' }]) {
+    assert.equal((await handle({ ...request, blocks: [block] })).error, 'invalid_blocks');
+  }
+  assert.equal(posts.length, 0);
+  for (const block of [header, { ...header, level: 1 }, { ...header, level: 4 }]) {
+    assert.equal((await handle({ ...request, blocks: [block] })).status, 'sent');
+    assert.deepEqual(posts.at(-1).blocks, [block]);
+  }
 });

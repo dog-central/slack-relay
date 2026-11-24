@@ -14,7 +14,7 @@ Set these Actions secrets for the approved Slack destinations.
 
 This repository owns the Slack routing configuration. Producers submit a sector, log, error or chart destination. A new parent message uses the [YYYY-MM-DD-Topic] title. Details go in its thread. When the producer supplies a recorded channel or thread timestamp, the worker checks the configured channel before using that reference.
 
-Sector reports may include Slack Block Kit headers, text sections, context text and dividers. The first line of the parent fallback text uses the same title format. The relay validates the blocks before handing the message to Slack.
+The four named routes accept Slack Block Kit headers (optional level 1–4), text sections, context text and dividers. A request with a separate title applies its blocks to the detail reply and displays the title as a parent header when it fits Slack's header limit. A request with blocks on the parent uses the dated title on the first line of its fallback text. The relay validates all blocks before posting and applies the configured route and receipt checks.
 
 Set the SLACK_RELAY_RUNNER Actions variable to an available runner label if this repository uses a designated runner. The default is GitHub-hosted Ubuntu.
 
