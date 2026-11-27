@@ -14,12 +14,13 @@ const targets = ['📌 오늘 주목 3건', '🟣 신규 발굴 4건', '🟡 추
 const payload = { destination: 'sector', expected_channel: channel,
   thread_index: { thread_ts: threadTs, index_ts: indexTs, targets } };
 
-function relay({ unrelated = null } = {}) {
+function relay({ unrelated = null, history = '' } = {}) {
   const updates = [];
   const posts = [];
   const context = vm.createContext({
     process: { env: { SLACK_BOT_TOKEN: 'test-token', SLACK_SECTOR_CHANNEL_ID: channel,
-      SLACK_CHART_SIGNAL_CHANNEL_ID: channel, SLACK_LOG_CHANNEL_ID: channel, SLACK_ERROR_CHANNEL_ID: channel } },
+      SLACK_CHART_SIGNAL_CHANNEL_ID: channel, SLACK_LOG_CHANNEL_ID: channel, SLACK_ERROR_CHANNEL_ID: channel,
+      SLACK_HISTORY_CHANNEL_ID: history } },
     DefaultArtifactClient: class {},
     AbortSignal, URL, URLSearchParams, delay: async () => {},
     fetch: async (url, options) => {
@@ -60,6 +61,29 @@ test('updates the original first comment with verified links to each reply', asy
     `<https://example.slack.com/archives/${channel}/p${ts.replace('.', '')}?thread_ts=${threadTs}&cid=${channel}|${label}>`));
   assert.equal(updates[0].blocks[0].level, 2);
   assert.equal(updates[0].blocks[1].text.text, updates[0].text.split('\n').slice(1).join('\n'));
+});
+
+test('posts history only through the configured destination', async () => {
+  const history = 'C987654321';
+  const { handle, posts } = relay({ history });
+  const request = { destination: 'history', expected_channel: history, text: '[2026-11-27-History]' };
+  assert.equal((await handle({ routes: ['history'] })).routes.history, history);
+  assert.equal((await handle({ ...request, expected_channel: channel })).error, 'configured_destination_changed');
+  assert.equal((await relay().handle(request)).error, 'slack_channel_or_token_not_configured');
+  assert.equal((await handle(request)).status, 'sent');
+  assert.equal((await handle({ ...request, text: 'Review', thread_ts: threadTs })).status, 'sent');
+  assert.deepEqual(posts.map(({ channel, thread_ts }) => [channel, thread_ts]), [[history, undefined], [history, threadTs]]);
+});
+
+test('returns permitted discovery permalinks from the sector channel', async () => {
+  const { handle, posts } = relay();
+  const ts = targets[0].ts;
+  const request = { destination: 'sector', expected_channel: channel, permalinks: [ts, ts] };
+  const result = await handle(request);
+  assert.equal(result.status, 'permalinks');
+  assert.equal(result.permalinks[ts], `https://example.slack.com/archives/${channel}/p${ts.replace('.', '')}?thread_ts=${threadTs}&cid=${channel}`);
+  assert.equal((await handle({ ...request, destination: 'history' })).error, 'invalid_permalink_request');
+  assert.deepEqual(posts, []);
 });
 
 test('does not edit a reply with cross-thread targets or a changed destination', async () => {

@@ -8,12 +8,14 @@ import { DefaultArtifactClient } from '@actions/artifact';
 const source = 'powerpower2005/stocker';
 const { SOURCE_RUN_ID: runId, SESSION_ARTIFACT_ID: sessionId, SOURCE_TOKEN: sourceToken } = process.env;
 const slackToken = process.env.SLACK_BOT_TOKEN;
-const routes = {
+const coreRoutes = {
   sector: process.env.SLACK_SECTOR_CHANNEL_ID,
   log: process.env.SLACK_LOG_CHANNEL_ID,
   error: process.env.SLACK_ERROR_CHANNEL_ID,
   chart: process.env.SLACK_CHART_SIGNAL_CHANNEL_ID,
 };
+const historyChannel = process.env.SLACK_HISTORY_CHANNEL_ID;
+const routes = historyChannel ? { ...coreRoutes, history: historyChannel } : coreRoutes;
 const channels = new Set(Object.values(routes).filter(Boolean));
 const channelId = /^[CG][A-Z0-9]{8,}$/;
 const timestamp = /^\d+\.\d+$/;
@@ -71,7 +73,8 @@ async function slackRequest(method, payload, httpMethod = 'POST') {
 }
 
 async function verifySlack(destinations) {
-  return Array.isArray(destinations) && destinations.length === 4 &&
+  return Array.isArray(destinations) &&
+    [Object.keys(coreRoutes).length, Object.keys(routes).length].includes(destinations.length) &&
     destinations.every(channel => channelId.test(channel ?? '') && channels.has(channel)) && !!slackToken &&
     (await (await slackRequest('auth.test', {})).json()).ok === true;
 }
@@ -162,6 +165,28 @@ async function postMessage(channel, text, threadTs, retryRateLimit, blocks) {
   }
 }
 
+async function slackPermalink(channel, ts) {
+  const response = await slackRequest('chat.getPermalink', { channel, message_ts: ts }, 'GET');
+  if (!response.ok) throw new Error('Slack permalink unavailable');
+  const result = await response.json();
+  const url = new URL(result.permalink);
+  if (result.ok !== true || result.channel !== channel || url.protocol !== 'https:' ||
+      !url.hostname.endsWith('.slack.com')) throw new Error('Invalid Slack permalink');
+  return url;
+}
+
+async function sectorPermalinks(payload) {
+  const channel = routes.sector;
+  const stamps = payload.permalinks;
+  if (!slackToken || payload.destination !== 'sector' || !channelId.test(channel ?? '') ||
+      payload.expected_channel !== channel || !Array.isArray(stamps) || !stamps.length || stamps.length > 50 ||
+      stamps.some(stamp => typeof stamp !== 'string' || !timestamp.test(stamp))) {
+    return { status: 'failed', error: 'invalid_permalink_request' };
+  }
+  const links = await Promise.allSettled([...new Set(stamps)].map(async ts => [ts, (await slackPermalink(channel, ts)).href]));
+  return { status: 'permalinks', permalinks: Object.fromEntries(links.filter(link => link.status === 'fulfilled').map(link => link.value)) };
+}
+
 async function updateThreadIndex(payload) {
   const channel = routes.sector;
   const { thread_ts: threadTs, index_ts: indexTs, targets } = payload.thread_index ?? {};
@@ -176,12 +201,8 @@ async function updateThreadIndex(payload) {
   }
   try {
     const permalinks = await Promise.all([indexTs, ...targets.map(target => target.ts)].map(async ts => {
-      const response = await slackRequest('chat.getPermalink', { channel, message_ts: ts }, 'GET');
-      if (!response.ok) throw new Error('Slack permalink unavailable');
-      const result = await response.json();
-      const url = new URL(result.permalink);
-      if (result.ok !== true || result.channel !== channel || url.protocol !== 'https:' ||
-          !url.hostname.endsWith('.slack.com') || url.searchParams.get('thread_ts') !== threadTs) {
+      const url = await slackPermalink(channel, ts);
+      if (url.searchParams.get('thread_ts') !== threadTs) {
         throw new Error('Slack reply is outside the requested thread');
       }
       return url.href;
@@ -206,9 +227,10 @@ async function updateThreadIndex(payload) {
 
 async function handleRequest(payload) {
   if (payload.thread_index !== undefined) return updateThreadIndex(payload);
+  if (payload.permalinks !== undefined) return sectorPermalinks(payload);
   if (payload.routes !== undefined) {
     const requested = payload.routes;
-    if (!Array.isArray(requested) || !requested.length || requested.length > 4 ||
+    if (!Array.isArray(requested) || !requested.length || requested.length > Object.keys(routes).length ||
         requested.some(name => !Object.hasOwn(routes, name) || !channelId.test(routes[name] ?? ''))) {
       return { status: 'failed', error: 'relay_configuration_mismatch' };
     }
