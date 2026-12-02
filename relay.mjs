@@ -165,9 +165,22 @@ async function postMessage(channel, text, threadTs, retryRateLimit, blocks) {
   }
 }
 
-async function slackPermalink(channel, ts) {
-  const response = await slackRequest('chat.getPermalink', { channel, message_ts: ts }, 'GET');
-  if (!response.ok) throw new Error('Slack permalink unavailable');
+async function retryIndexRequest(method, payload, httpMethod) {
+  const first = await slackRequest(method, payload, httpMethod);
+  if (!(first.status === 429 || first.status >= 500)) return first;
+  const retryAfter = first.headers.get('retry-after');
+  if (retryAfter !== null && (!/^\d+$/.test(retryAfter) || Number(retryAfter) > 30)) return first;
+  if (first.status === 429 && retryAfter === null) return first;
+  await delay(Math.max(1, Number(retryAfter)) * 1000);
+  return slackRequest(method, payload, httpMethod);
+}
+
+async function slackPermalink(channel, ts, forIndex = false) {
+  const send = forIndex ? retryIndexRequest : slackRequest;
+  const response = await send('chat.getPermalink', { channel, message_ts: ts }, 'GET');
+  if (!response.ok) {
+    throw new Error(response.status === 429 ? 'thread_index_links_rate_limited' : 'thread_index_links_unavailable');
+  }
   const result = await response.json();
   const url = new URL(result.permalink);
   if (result.ok !== true || result.channel !== channel || url.protocol !== 'https:' ||
@@ -199,21 +212,28 @@ async function updateThreadIndex(payload) {
       new Set([threadTs, indexTs, ...targets.map(target => target.ts)]).size !== 5) {
     return { status: 'failed', error: 'invalid_thread_index' };
   }
+  let permalinks;
   try {
-    const permalinks = await Promise.all([indexTs, ...targets.map(target => target.ts)].map(async ts => {
-      const url = await slackPermalink(channel, ts);
+    permalinks = await Promise.all([indexTs, ...targets.map(target => target.ts)].map(async ts => {
+      const url = await slackPermalink(channel, ts, true);
       if (url.searchParams.get('thread_ts') !== threadTs) {
         throw new Error('Slack reply is outside the requested thread');
       }
       return url.href;
     }));
+  } catch (error) {
+    const retryFailure = ['thread_index_links_rate_limited', 'thread_index_links_unavailable'].includes(error.message);
+    return { status: 'uncertain', error: retryFailure ? error.message : 'thread_index_links_unconfirmed' };
+  }
+  try {
     const links = targets.map(({ label }, index) => `<${permalinks[index + 1]}|${label}>`).join('\n');
     const text = '*목록 바로가기*\n' + links;
     const blocks = [
       { type: 'header', level: 2, text: { type: 'plain_text', text: '목록 바로가기' } },
       { type: 'section', text: { type: 'mrkdwn', text: links } },
     ];
-    const response = await slackRequest('chat.update', { channel, ts: indexTs, text, blocks });
+    const response = await retryIndexRequest('chat.update', { channel, ts: indexTs, text, blocks });
+    if (response.status === 429) return { status: 'uncertain', error: 'thread_index_update_rate_limited' };
     if (!response.ok) return { status: 'uncertain', error: 'thread_index_update_http_failure' };
     const body = await response.json();
     if (body.ok !== true || body.channel !== channel || body.ts !== indexTs) {
@@ -221,7 +241,7 @@ async function updateThreadIndex(payload) {
     }
     return { status: 'sent', slack_ts: indexTs };
   } catch {
-    return { status: 'uncertain', error: 'thread_index_links_unconfirmed' };
+    return { status: 'uncertain', error: 'thread_index_update_response_unconfirmed' };
   }
 }
 

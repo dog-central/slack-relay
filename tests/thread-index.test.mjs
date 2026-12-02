@@ -14,20 +14,23 @@ const targets = ['📌 오늘 주목 3건', '🟣 신규 발굴 4건', '🟡 추
 const payload = { destination: 'sector', expected_channel: channel,
   thread_index: { thread_ts: threadTs, index_ts: indexTs, targets } };
 
-function relay({ unrelated = null, history = '' } = {}) {
+function relay({ unrelated = null, history = '', linkResponse = null, updateResponse = null } = {}) {
   const updates = [];
   const posts = [];
+  const waits = [];
   const context = vm.createContext({
     process: { env: { SLACK_BOT_TOKEN: 'test-token', SLACK_SECTOR_CHANNEL_ID: channel,
       SLACK_CHART_SIGNAL_CHANNEL_ID: channel, SLACK_LOG_CHANNEL_ID: channel, SLACK_ERROR_CHANNEL_ID: channel,
       SLACK_HISTORY_CHANNEL_ID: history } },
     DefaultArtifactClient: class {},
-    AbortSignal, URL, URLSearchParams, delay: async () => {},
+    AbortSignal, URL, URLSearchParams, delay: async ms => { waits.push(ms); },
     fetch: async (url, options) => {
       if (url.pathname === '/api/chat.getPermalink') {
         assert.equal(options.method, 'GET');
         assert.equal(url.searchParams.get('channel'), channel);
         const ts = url.searchParams.get('message_ts');
+        const failure = linkResponse?.(ts);
+        if (failure) return failure;
         const parent = ts === unrelated ? '1795000000.900000' : threadTs;
         return { ok: true, json: async () => ({ ok: true, channel,
           permalink: `https://example.slack.com/archives/${channel}/p${ts.replace('.', '')}?thread_ts=${parent}&cid=${channel}` }) };
@@ -42,11 +45,13 @@ function relay({ unrelated = null, history = '' } = {}) {
       assert.equal(options.method, 'POST');
       const body = JSON.parse(options.body);
       updates.push(body);
+      const failure = updateResponse?.();
+      if (failure) return failure;
       return { ok: true, json: async () => ({ ok: true, channel: body.channel, ts: body.ts }) };
     },
   });
   vm.runInContext(source + '\nglobalThis.handle = handleRequest;', context);
-  return { handle: context.handle, updates, posts };
+  return { handle: context.handle, updates, posts, waits };
 }
 
 test('updates the original first comment with verified links to each reply', async () => {
@@ -91,6 +96,32 @@ test('does not edit a reply with cross-thread targets or a changed destination',
   assert.equal((await handle(payload)).error, 'thread_index_links_unconfirmed');
   assert.equal((await handle({ ...payload, expected_channel: 'C999999999' })).error, 'invalid_thread_index');
   assert.deepEqual(updates, []);
+});
+
+test('retries transient permalink and index-edit HTTP failures on the same reply', async () => {
+  let linkAttempts = 0;
+  let updateAttempts = 0;
+  const { handle, updates, waits } = relay({
+    linkResponse: ts => ts === indexTs && ++linkAttempts === 1
+      ? { ok: false, status: 429, headers: new Headers({ 'Retry-After': '2' }) } : null,
+    updateResponse: () => ++updateAttempts === 1
+      ? { ok: false, status: 503, headers: new Headers() } : null,
+  });
+  assert.equal((await handle(payload)).status, 'sent');
+  assert.equal(linkAttempts, 2);
+  assert.deepEqual(waits, [2000, 1000]);
+  assert.equal(updates.length, 2);
+  assert.deepEqual(updates[0], updates[1]);
+});
+
+test('does not edit the index when Slack asks for a longer rate-limit wait', async () => {
+  const { handle, updates, waits } = relay({
+    linkResponse: ts => ts === indexTs
+      ? { ok: false, status: 429, headers: new Headers({ 'Retry-After': '90' }) } : null,
+  });
+  assert.equal((await handle(payload)).error, 'thread_index_links_rate_limited');
+  assert.deepEqual(updates, []);
+  assert.deepEqual(waits, []);
 });
 
 test('named routes keep the dated parent and format the detail reply', async () => {
