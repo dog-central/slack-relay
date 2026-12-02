@@ -17,6 +17,8 @@ This repository owns the Slack routing configuration. Producers submit a sector,
 
 Named routes accept Slack Block Kit headers (optional level 1–4), text sections, context text and dividers. A request with a separate title applies its blocks to the detail reply and displays the title as a parent header when it fits Slack's header limit. A request with blocks on the parent uses the dated title on the first line of its fallback text. The relay validates all blocks before posting and applies the configured route and receipt checks.
 
+A batch can contain up to 10 messages for sector, history and log routes. The worker posts them in order and uploads an encrypted per-message receipt before advancing. It stops at the first failed or uncertain post. The encrypted final receipt identifies the attempted prefix. If the final receipt is missing, the caller can recover matching per-message receipts and hold the unconfirmed slots for reconciliation. HTTP 429 includes a valid `Retry-After` so the caller can resume after the limit expires.
+
 For a sector index update, the worker checks that the existing index and its targets belong to the requested Slack thread. A permalink lookup or an edit that returns HTTP 429 or 5xx is retried once. The worker honors a valid Retry-After of up to 30 seconds and reports exhausted rate limits separately for lookups and edits.
 
 Set the SLACK_RELAY_RUNNER Actions variable to an available runner label if this repository uses a designated runner. The default is GitHub-hosted Ubuntu.

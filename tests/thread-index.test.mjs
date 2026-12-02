@@ -14,7 +14,7 @@ const targets = ['📌 오늘 주목 3건', '🟣 신규 발굴 4건', '🟡 추
 const payload = { destination: 'sector', expected_channel: channel,
   thread_index: { thread_ts: threadTs, index_ts: indexTs, targets } };
 
-function relay({ unrelated = null, history = '', linkResponse = null, updateResponse = null } = {}) {
+function relay({ unrelated = null, history = '', linkResponse = null, updateResponse = null, postResponse = null } = {}) {
   const updates = [];
   const posts = [];
   const waits = [];
@@ -38,6 +38,8 @@ function relay({ unrelated = null, history = '', linkResponse = null, updateResp
       if (url.pathname === '/api/chat.postMessage') {
         const body = JSON.parse(options.body);
         posts.push(body);
+        const failure = postResponse?.(body);
+        if (failure) return failure;
         return { ok: true, json: async () => ({ ok: true, channel: body.channel,
           ts: body.thread_ts ? indexTs : threadTs, message: { thread_ts: body.thread_ts } }) };
       }
@@ -50,8 +52,8 @@ function relay({ unrelated = null, history = '', linkResponse = null, updateResp
       return { ok: true, json: async () => ({ ok: true, channel: body.channel, ts: body.ts }) };
     },
   });
-  vm.runInContext(source + '\nglobalThis.handle = handleRequest;', context);
-  return { handle: context.handle, updates, posts, waits };
+  vm.runInContext(source + '\nglobalThis.handle = handleRequest; globalThis.batch = postBatch;', context);
+  return { handle: context.handle, batch: context.batch, updates, posts, waits };
 }
 
 test('updates the original first comment with verified links to each reply', async () => {
@@ -122,6 +124,23 @@ test('does not edit the index when Slack asks for a longer rate-limit wait', asy
   assert.equal((await handle(payload)).error, 'thread_index_links_rate_limited');
   assert.deepEqual(updates, []);
   assert.deepEqual(waits, []);
+});
+
+test('checkpoints each batch receipt before posting again and stops at the first rate limit', async () => {
+  const order = [];
+  const { batch, posts, waits } = relay({ postResponse: body => {
+    order.push(body.text);
+    return body.text === 'pause' ? {ok:false,status:429,headers:new Headers({'Retry-After':'31'})} : null;
+  }});
+  const messages = ['first', 'pause', 'later'].map(text => ({
+    destination:'sector', expected_channel:channel, thread_ts:threadTs, text,
+  }));
+  const result = await batch({messages}, async (receipt,index) => { order.push(receipt.status + index); });
+  assert.deepEqual(order, ['first','sent0','pause','failed1']);
+  assert.equal(result.status,'batch');
+  assert.equal(result.results[1].retry_after,31);
+  assert.equal(posts.length,2);
+  assert.deepEqual(waits,[1100]);
 });
 
 test('named routes keep the dated parent and format the detail reply', async () => {

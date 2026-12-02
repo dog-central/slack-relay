@@ -103,7 +103,7 @@ function validBlock(block) {
   }
 }
 
-async function postSlack(payload) {
+async function postSlack(payload, { allowRateRetry = true } = {}) {
   const { destination, expected_channel, text, thread_ts, title, blocks } = payload;
   // Previously dispatched jobs may still use an approved channel ID directly.
   const channel = destination === undefined ? payload.channel
@@ -126,7 +126,7 @@ async function postSlack(payload) {
       (destination !== undefined && thread_ts == null && title == null && !headline.test(headlineText))) {
     return { status: 'failed', error: 'invalid_headline' };
   }
-  const retryRateLimit = destination === undefined ? payload.retry_rate_limit === true : destination !== 'chart';
+  const retryRateLimit = allowRateRetry && (destination === undefined ? payload.retry_rate_limit === true : destination !== 'chart');
   const parentBlocks = title == null ? blocks : blocks && title.length <= 150 ? [
     { type: 'header', level: 1, text: { type: 'plain_text', text: title } },
   ] : undefined;
@@ -151,7 +151,10 @@ async function postMessage(channel, text, threadTs, retryRateLimit, blocks) {
       await delay(Math.max(1, Number(wait)) * 1000);
       response = await slackRequest('chat.postMessage', message);
     }
-    if (response.status === 429) return { status: 'failed', error: 'rate_limited' };
+    if (response.status === 429) {
+      const wait = response.headers.get('retry-after');
+      return { status: 'failed', error: 'rate_limited', retry_after: /^\d+$/.test(wait ?? '') ? Number(wait) : 60 };
+    }
     if (!response.ok) return { status: 'uncertain', error: 'http_failure' };
     const body = await response.json();
     if (body.ok === false) return { status: 'failed', error: 'slack_rejected' };
@@ -263,6 +266,27 @@ async function handleRequest(payload) {
   return postSlack(payload);
 }
 
+async function postBatch(payload, checkpoint) {
+  const messages = payload.messages;
+  if (!Array.isArray(messages) || messages.length < 1 || messages.length > 10 ||
+      messages.some(message => !message || !['sector', 'history', 'log'].includes(message.destination) ||
+        message.title !== undefined || message.channel !== undefined) ||
+      JSON.stringify(messages).length > 480_000) {
+    return { status: 'failed', error: 'invalid_message_batch' };
+  }
+  const results = [];
+  const deadline = Date.now() + 120_000;
+  for (const [index, message] of messages.entries()) {
+    if (Date.now() >= deadline) break;
+    if (index) await delay(1100);
+    const receipt = await postSlack(message, { allowRateRetry: false });
+    await checkpoint(receipt, index);
+    results.push(receipt);
+    if (receipt.status !== 'sent') break;
+  }
+  return { status: 'batch', results };
+}
+
 async function saveReceipt(receipt, key, requestName, slot, directory) {
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
@@ -315,7 +339,11 @@ async function serve(directory) {
           break;
         }
         if (payload.close === true) return;
-        await saveReceipt(await handleRequest(payload), key, name, slot, directory);
+        const receipt = payload.messages === undefined
+          ? await handleRequest(payload)
+          : await postBatch(payload, (result, index) =>
+            saveReceipt(result, key, name + '-' + index, slot + '-' + index, directory));
+        await saveReceipt(receipt, key, name, slot, directory);
         break;
       }
       if (Date.now() >= deadline) return;
