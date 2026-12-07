@@ -12,8 +12,9 @@ Set these Actions secrets for the approved Slack destinations.
 - SLACK_ERROR_CHANNEL_ID
 - SLACK_CHART_SIGNAL_CHANNEL_ID
 - SLACK_HISTORY_CHANNEL_ID (for closed sector tracking threads)
+- SLACK_MOMENTUM_CHANNEL_ID (optional, for Korean stock momentum)
 
-This repository owns the Slack routing configuration. Producers submit a sector, log, error, chart or history destination. A new parent message uses the [YYYY-MM-DD-Topic] title. Details go in its thread. When the producer supplies a recorded channel or thread timestamp, the worker checks the configured channel before using that reference.
+This repository owns the Slack routing configuration. Producers submit a sector, log, error, chart, history or momentum destination. A new parent message uses the [YYYY-MM-DD-Topic] title. Details go in its thread. When the producer supplies a recorded channel or thread timestamp, the worker checks the configured channel before using that reference.
 
 Named routes accept Slack Block Kit headers (optional level 1–4), text sections, context text and dividers. A request with a separate title applies its blocks to the detail reply and displays the title as a parent header when it fits Slack's header limit. A request with blocks on the parent uses the dated title on the first line of its fallback text. The relay validates all blocks before posting and applies the configured route and receipt checks.
 

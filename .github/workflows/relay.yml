@@ -56,4 +56,5 @@ jobs:
           SLACK_ERROR_CHANNEL_ID: ${{ secrets.SLACK_ERROR_CHANNEL_ID }}
           SLACK_CHART_SIGNAL_CHANNEL_ID: ${{ secrets.SLACK_CHART_SIGNAL_CHANNEL_ID }}
           SLACK_HISTORY_CHANNEL_ID: ${{ secrets.SLACK_HISTORY_CHANNEL_ID }}
+          SLACK_MOMENTUM_CHANNEL_ID: ${{ secrets.SLACK_MOMENTUM_CHANNEL_ID }}
         run: node relay.mjs >/dev/null 2>&1

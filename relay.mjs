@@ -15,9 +15,14 @@ const coreRoutes = {
   chart: process.env.SLACK_CHART_SIGNAL_CHANNEL_ID,
 };
 const historyChannel = process.env.SLACK_HISTORY_CHANNEL_ID;
-const routes = historyChannel ? { ...coreRoutes, history: historyChannel } : coreRoutes;
-const channels = new Set(Object.values(routes).filter(Boolean));
+const momentumChannel = process.env.SLACK_MOMENTUM_CHANNEL_ID;
 const channelId = /^[CG][A-Z0-9]{8,}$/;
+const routes = {
+  ...coreRoutes,
+  ...(historyChannel && { history: historyChannel }),
+  ...(channelId.test(momentumChannel ?? '') && { momentum: momentumChannel }),
+};
+const channels = new Set(Object.values(routes).filter(Boolean));
 const timestamp = /^\d+\.\d+$/;
 const headline = /^\[\d{4}-\d{2}-\d{2}-[^\[\]\r\n]+\]$/;
 const client = new DefaultArtifactClient();
@@ -74,7 +79,7 @@ async function slackRequest(method, payload, httpMethod = 'POST') {
 
 async function verifySlack(destinations) {
   return Array.isArray(destinations) &&
-    [Object.keys(coreRoutes).length, Object.keys(routes).length].includes(destinations.length) &&
+    destinations.length >= Object.keys(coreRoutes).length && destinations.length <= Object.keys(routes).length &&
     destinations.every(channel => channelId.test(channel ?? '') && channels.has(channel)) && !!slackToken &&
     (await (await slackRequest('auth.test', {})).json()).ok === true;
 }
